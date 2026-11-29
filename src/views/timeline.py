@@ -1,7 +1,7 @@
 """
 Timeline, Schedule Variance & Interactive `project/timeline.json` Editor (`src/views/timeline.py`).
 
-Organized into two clean tabs:
+Organized into two enterprise tabs:
 1. `Timeline & Schedule Variance`: Chronological schedule table and planned vs. actual variance analysis.
 2. `Edit Timeline Events`: Owner-only interactive form to add, update, or delete events in `project/timeline.json`.
 """
@@ -18,7 +18,13 @@ from src.analytics import TeamEvaluationSummary, parse_iso_date
 from src.github_client import GitHubCohortClient
 from src.security import AccessControlManager, AuthenticatedUser
 from src.storage import MentorLocalStore
-from src.ui_theme import format_task_status
+from src.ui_components import (
+    render_alert_banner,
+    render_empty_state,
+    render_kpi_row,
+    render_section_header,
+)
+from src.ui_theme import format_task_status, render_page_header
 from src.validators import VALID_TASK_STATUSES, VALID_TIMELINE_TYPES
 
 
@@ -30,11 +36,6 @@ def render_timeline_page(
     local_store: MentorLocalStore | None = None,
 ) -> None:
     """Render the Timeline & Milestones view with owner-only `project/timeline.json` editor."""
-    st.markdown("## Project Timeline & Milestones")
-    st.caption(
-        "Monitor planned vs. actual milestone dates, schedule variance, and manage `project/timeline.json`."
-    )
-
     authorized_repos = [r for r in evaluations.keys() if user.can_access_repo(r)]
     if not authorized_repos:
         st.error("No authorized team repositories available.")
@@ -53,9 +54,79 @@ def render_timeline_page(
     access_manager.authorize_repo_access(user, selected_repo)
     ev = evaluations[selected_repo]
 
+    render_page_header(
+        eyebrow=f"Schedule Tracking · {ev.display_team_name}",
+        title="Project Timeline & Milestones",
+        subtitle="Monitor planned vs. actual milestone dates, schedule variance, and manage `project/timeline.json`.",
+    )
+
     if not ev.snapshot.accessible:
-        st.error(f"Repository `{selected_repo}` is unavailable: {ev.snapshot.error_message}")
+        render_alert_banner("high", "Repository Unavailable", ev.snapshot.error_message or "Repository inaccessible.")
         return
+
+    now = datetime.now(timezone.utc)
+    completed_events = sum(1 for e in ev.timeline if e.status == "Completed")
+    delayed_events = 0
+    tl_rows = []
+    for e in ev.timeline:
+        p_dt = parse_iso_date(e.planned_date)
+        a_dt = parse_iso_date(e.actual_date)
+        variance_str = "—"
+        if p_dt and a_dt:
+            diff_days = (a_dt - p_dt).days
+            if diff_days > 0:
+                variance_str = f"▲ +{diff_days}d late"
+                delayed_events += 1
+            elif diff_days < 0:
+                variance_str = f"● {abs(diff_days)}d early"
+            else:
+                variance_str = "✓ On time"
+        elif p_dt and e.status != "Completed" and p_dt < now:
+            overdue_days = (now - p_dt).days
+            variance_str = f"▲ Overdue ({overdue_days}d)"
+            delayed_events += 1
+        elif p_dt and e.status != "Completed":
+            variance_str = "○ Scheduled"
+
+        tl_rows.append(
+            {
+                "ID": e.event_id,
+                "Event / Milestone": e.title,
+                "Type": e.event_type,
+                "Planned Date": e.planned_date or "-",
+                "Actual Date": e.actual_date or "-",
+                "Status": format_task_status(e.status),
+                "Schedule Variance": variance_str,
+                "Owner": e.owner or "-",
+                "Description": e.description or "",
+            }
+        )
+
+    render_kpi_row(
+        [
+            {
+                "label": "Total Timeline Events",
+                "value": str(len(ev.timeline)),
+                "context": "Milestones, reviews & sprints",
+                "icon": "calendar",
+                "tone": "primary",
+            },
+            {
+                "label": "Completed Events",
+                "value": f"{completed_events} / {len(ev.timeline)}",
+                "context": f"{int((completed_events / len(ev.timeline)) * 100) if ev.timeline else 0}% schedule completed",
+                "icon": "shield-check",
+                "tone": "success" if completed_events > 0 else "neutral",
+            },
+            {
+                "label": "Delayed / Overdue",
+                "value": str(delayed_events),
+                "context": "Past planned date or finished late",
+                "icon": "clock",
+                "tone": "error" if delayed_events > 0 else "success",
+            },
+        ]
+    )
 
     tab_schedule, tab_edit = st.tabs(
         [
@@ -65,53 +136,14 @@ def render_timeline_page(
     )
 
     with tab_schedule:
-        if not ev.timeline:
-            st.info(
-                f"No timeline events found in `project/timeline.json` for `{selected_repo}`. "
-                "Team Leads (`role = \"owner\"`) can add timeline events in the 'Edit Timeline Events' tab."
+        render_section_header("Chronological Schedule & Variance", icon="calendar", meta=f"{len(tl_rows)} events")
+        if not tl_rows:
+            render_empty_state(
+                title="No Timeline Events Recorded",
+                description=f"No events found in project/timeline.json for {selected_repo}. Team Leads (role = owner) can add events in 'Edit Timeline Events'.",
+                icon="calendar",
             )
         else:
-            now = datetime.now(timezone.utc)
-            completed_events = sum(1 for e in ev.timeline if e.status == "Completed")
-            delayed_events = 0
-            tl_rows = []
-            for e in ev.timeline:
-                p_dt = parse_iso_date(e.planned_date)
-                a_dt = parse_iso_date(e.actual_date)
-                variance_str = "-"
-                if p_dt and a_dt:
-                    diff_days = (a_dt - p_dt).days
-                    if diff_days > 0:
-                        variance_str = f"+{diff_days}d late"
-                        delayed_events += 1
-                    elif diff_days < 0:
-                        variance_str = f"{abs(diff_days)}d early"
-                    else:
-                        variance_str = "On time"
-                elif p_dt and e.status != "Completed" and p_dt < now:
-                    overdue_days = (now - p_dt).days
-                    variance_str = f"Overdue ({overdue_days}d)"
-                    delayed_events += 1
-
-                tl_rows.append(
-                    {
-                        "ID": e.event_id,
-                        "Event / Milestone": e.title,
-                        "Type": e.event_type,
-                        "Planned Date": e.planned_date or "-",
-                        "Actual Date": e.actual_date or "-",
-                        "Status": format_task_status(e.status),
-                        "Variance": variance_str,
-                        "Owner": e.owner or "-",
-                        "Description": e.description or "",
-                    }
-                )
-
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Total Timeline Events", len(ev.timeline))
-            m2.metric("Completed Events", f"{completed_events} / {len(ev.timeline)}")
-            m3.metric("Delayed / Overdue Events", delayed_events)
-
             st.dataframe(pd.DataFrame(tl_rows), use_container_width=True, hide_index=True)
 
     with tab_edit:
@@ -132,15 +164,15 @@ def _render_timeline_editor(
     local_store: MentorLocalStore | None,
 ) -> None:
     if not user.can_edit_repo_metadata(selected_repo):
-        st.info(
-            f"Signed in as `{user.username}` (`role = \"{user.role.value}\"`). "
-            "You have **read-only** access. Only Team Leads (`role = \"owner\"` in Secrets) "
-            "can add or edit events in `project/timeline.json`."
+        render_alert_banner(
+            "info",
+            "Read-Only Access",
+            f"Signed in as {user.username} (role = {user.role.value}). Only Team Leads (role = owner in Secrets) can add or edit events in project/timeline.json.",
         )
         return
 
     if github_client is None or not github_client.auth.is_configured:
-        st.warning("Configure a GitHub token (`[github].token`) in Secrets to commit timeline changes.")
+        render_alert_banner("medium", "GitHub Token Required", "Configure a GitHub token ([github].token) in Secrets to commit timeline changes.")
         return
 
     st.caption(
@@ -215,7 +247,11 @@ def _render_timeline_editor(
     if sel_event:
         default_id = sel_event["event_id"]
     else:
-        e_nums = [int("".join(c for c in e["event_id"] if c.isdigit())) for e in existing_events if any(c.isdigit() for c in e["event_id"])]
+        e_nums = [
+            int("".join(c for c in e["event_id"] if c.isdigit()))
+            for e in existing_events
+            if any(c.isdigit() for c in e["event_id"])
+        ]
         default_id = f"E{(max(e_nums) + 1) if e_nums else 1}"
 
     with st.form(f"tl_editor_form_{selected_repo}_{mode}_{default_id}"):

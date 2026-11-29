@@ -1,11 +1,11 @@
 """
 Review Management, Submission Editor & Action Item Tracking View (`src/views/reviews.py`).
 
-Organized into four clean, consistent tabs:
-1. `Deliverables & Action Items`: Inspect a team's review submission, evidence links, and action items.
+Organized into four enterprise tabs:
+1. `Review N Deliverables & Action Items`: Clear visual separation between submitted/missing deliverables, verified evidence links, mentor feedback, and pending action items.
 2. `Edit Review N JSON`: Owner-only interactive forms to create or update `reviews/review-N.json` directly on GitHub.
-3. `Record Mentor Feedback`: Clean evaluation form to save feedback locally in SQLite or commit to GitHub.
-4. `Review History & Cohort Matrix`: Cross-team Review 1–4 progression matrix and consecutive review comparison.
+3. `Record Review N Feedback`: Structured evaluation form to save feedback locally in SQLite or commit to GitHub.
+4. `Review History & Cohort Matrix`: Consecutive Review 1–4 progression and cross-team matrix.
 """
 
 from __future__ import annotations
@@ -21,7 +21,13 @@ from src.config import DashboardConfig, ReviewDefinition
 from src.github_client import GitHubCohortClient
 from src.security import AccessControlManager, AuthenticatedUser
 from src.storage import MentorLocalStore
-from src.ui_theme import format_bool_indicator, format_task_status
+from src.ui_components import (
+    render_alert_banner,
+    render_empty_state,
+    render_kpi_row,
+    render_section_header,
+)
+from src.ui_theme import format_bool_indicator, format_task_status, render_page_header
 from src.validators import (
     VALID_SUBMISSION_STATUSES,
     VALID_TASK_STATUSES,
@@ -37,11 +43,14 @@ def render_reviews_page(
     access_manager: AccessControlManager,
     local_store: MentorLocalStore,
 ) -> None:
-    """Render the Review Management and JSON Editor view."""
-    st.markdown("## Review Management & Action-Item Tracker")
-    st.caption(
-        "Inspect Review 1–4 deliverables, verify evidence in the repository, update review submissions, "
-        "track action items, and record structured mentor feedback."
+    """Render the enterprise Review Management and JSON Editor view."""
+    render_page_header(
+        eyebrow="Evaluation & Governance",
+        title="Reviews & Mentor Feedback",
+        subtitle=(
+            "Inspect Review 1–4 deliverables, verify repository evidence, manage action items, "
+            "and record structured mentor evaluations."
+        ),
     )
 
     authorized_repos = [r for r in evaluations.keys() if user.can_access_repo(r)]
@@ -49,34 +58,35 @@ def render_reviews_page(
         st.error("No authorized team repositories available.")
         return
 
-    sel_col1, sel_col2 = st.columns(2)
-    with sel_col1:
-        selected_repo = (
-            authorized_repos[0]
-            if len(authorized_repos) == 1
-            else st.selectbox(
-                "Select Team",
-                options=authorized_repos,
-                format_func=lambda r: f"{r} — {evaluations[r].display_team_name}",
-                key="rev_team_select",
+    with st.container(border=True):
+        sel_col1, sel_col2 = st.columns(2)
+        with sel_col1:
+            selected_repo = (
+                authorized_repos[0]
+                if len(authorized_repos) == 1
+                else st.selectbox(
+                    "Select Team",
+                    options=authorized_repos,
+                    format_func=lambda r: f"{r} — {evaluations[r].display_team_name}",
+                    key="rev_team_select",
+                )
             )
-        )
-    access_manager.authorize_repo_access(user, selected_repo)
-    ev = evaluations[selected_repo]
+        access_manager.authorize_repo_access(user, selected_repo)
+        ev = evaluations[selected_repo]
 
-    review_numbers = sorted({r.review_number for r in config.reviews} | set(ev.reviews.keys()))
-    with sel_col2:
-        selected_rev_num = st.selectbox(
-            "Select Review Stage",
-            options=review_numbers,
-            format_func=lambda n: next(
-                (rd.title for rd in config.reviews if rd.review_number == n),
-                f"Review {n}",
-            ),
-        )
+        review_numbers = sorted({r.review_number for r in config.reviews} | set(ev.reviews.keys()))
+        with sel_col2:
+            selected_rev_num = st.selectbox(
+                "Select Review Stage",
+                options=review_numbers,
+                format_func=lambda n: next(
+                    (rd.title for rd in config.reviews if rd.review_number == n),
+                    f"Review {n}",
+                ),
+            )
 
     if not ev.snapshot.accessible:
-        st.error(f"Repository `{selected_repo}` is currently unavailable: {ev.snapshot.error_message}")
+        render_alert_banner("high", "Repository Unavailable", ev.snapshot.error_message or "Repository inaccessible.")
         return
 
     repo_rev: ReviewRecord | None = ev.reviews.get(selected_rev_num)
@@ -85,6 +95,54 @@ def render_reviews_page(
     repo_paths_lower = {
         e.path.strip("/").lower() for e in ev.snapshot.tree_entries if e.item_type == "file"
     }
+
+    # Summary KPI strip for the selected review stage
+    total_deliv = len(repo_rev.deliverables) if repo_rev else (len(rev_def.required_deliverables) if rev_def else 0)
+    submitted_deliv = sum(1 for d in repo_rev.deliverables if d.submitted) if repo_rev else 0
+    verified_deliv = (
+        sum(
+            1
+            for d in repo_rev.deliverables
+            if d.submitted and is_evidence_verified_in_repo(d.artifact_path, repo_paths_lower)
+        )
+        if repo_rev
+        else 0
+    )
+    open_ais = sum(1 for a in repo_rev.action_items if a.status != "Completed") if repo_rev else 0
+    sub_status_label = repo_rev.submission_status if repo_rev else "Not Submitted"
+
+    render_kpi_row(
+        [
+            {
+                "label": f"Review {selected_rev_num} Status",
+                "value": sub_status_label,
+                "context": f"Deadline: {repo_rev.submission_deadline or 'Not set'}" if repo_rev else "No review file yet",
+                "icon": "clipboard-check",
+                "tone": "success" if sub_status_label in ("Approved", "Submitted") else ("warning" if sub_status_label == "Needs Revision" else "neutral"),
+            },
+            {
+                "label": "Deliverables Submitted",
+                "value": f"{submitted_deliv} / {total_deliv}",
+                "context": f"{max(0, total_deliv - submitted_deliv)} pending submission",
+                "icon": "file-text",
+                "tone": "success" if total_deliv > 0 and submitted_deliv == total_deliv else "primary",
+            },
+            {
+                "label": "Verified in Repo",
+                "value": f"{verified_deliv} / {total_deliv}",
+                "context": "Matched against GitHub file tree",
+                "icon": "shield-check",
+                "tone": "success" if total_deliv > 0 and verified_deliv == total_deliv else "info",
+            },
+            {
+                "label": "Pending Action Items",
+                "value": str(open_ais),
+                "context": f"{len(repo_rev.action_items) if repo_rev else 0} total recorded",
+                "icon": "alert-triangle",
+                "tone": "warning" if open_ais > 0 else "success",
+            },
+        ]
+    )
 
     tab_inspect, tab_edit_sub, tab_evaluate, tab_matrix = st.tabs(
         [
@@ -99,15 +157,15 @@ def render_reviews_page(
     # Tab 1: Deliverables, Evidence Verification & Action Items
     # ------------------------------------------------------------------
     with tab_inspect:
-        d_col1, d_col2 = st.columns([1.25, 1])
+        d_col1, d_col2 = st.columns([1.3, 1])
         with d_col1:
-            st.markdown(f"#### Deliverables Checklist — Review {selected_rev_num}")
+            render_section_header(f"Deliverables Checklist — Review {selected_rev_num}", icon="clipboard-check")
             if repo_rev and repo_rev.deliverables:
                 deliv_rows = [
                     {
                         "Deliverable": d.title,
                         "Required": "Yes" if d.required else "Optional",
-                        "Submitted": format_bool_indicator(d.submitted, "Submitted", "No"),
+                        "Submitted": format_bool_indicator(d.submitted, "Submitted", "Missing"),
                         "Artifact Path": d.artifact_path or "-",
                         "Verified in Repo": format_bool_indicator(
                             is_evidence_verified_in_repo(d.artifact_path, repo_paths_lower),
@@ -120,27 +178,29 @@ def render_reviews_page(
                 ]
                 st.dataframe(pd.DataFrame(deliv_rows), use_container_width=True, hide_index=True)
             elif rev_def:
-                st.info(
-                    f"`reviews/review-{selected_rev_num}.json` has not been submitted yet. "
-                    "Expected deliverables for this stage:"
+                render_alert_banner(
+                    "info",
+                    f"reviews/review-{selected_rev_num}.json Not Submitted",
+                    "Expected deliverables for this stage are listed below. Team Leads can submit them in the 'Edit Review JSON' tab.",
                 )
                 for req_d in rev_def.required_deliverables:
                     st.markdown(f"- {req_d}")
 
             if repo_rev and repo_rev.evidence_links:
-                st.markdown("**Direct Evidence Links**")
-                for label, link_val in repo_rev.evidence_links.items():
-                    if not link_val:
-                        continue
-                    full_url = (
-                        link_val
-                        if link_val.startswith(("https://", "http://"))
-                        else f"{ev.snapshot.html_url}/blob/{ev.snapshot.default_branch}/{link_val.lstrip('/')}"
-                    )
-                    st.markdown(f"- **{label.title()}:** [{link_val}]({full_url})")
+                render_section_header("Direct Evidence Links", icon="git-branch")
+                with st.container(border=True):
+                    for label, link_val in repo_rev.evidence_links.items():
+                        if not link_val:
+                            continue
+                        full_url = (
+                            link_val
+                            if link_val.startswith(("https://", "http://"))
+                            else f"{ev.snapshot.html_url}/blob/{ev.snapshot.default_branch}/{link_val.lstrip('/')}"
+                        )
+                        st.markdown(f"- **{label.title()}:** [{link_val}]({full_url})")
 
         with d_col2:
-            st.markdown(f"#### Action Items — Review {selected_rev_num}")
+            render_section_header(f"Action Items — Review {selected_rev_num}", icon="check-square")
             if repo_rev and repo_rev.action_items:
                 ai_df = pd.DataFrame(
                     [
@@ -157,11 +217,15 @@ def render_reviews_page(
                 )
                 st.dataframe(ai_df, use_container_width=True, hide_index=True)
             else:
-                st.info("No action items recorded in repository for this review.")
+                render_empty_state(
+                    title="No Action Items Recorded",
+                    description="Action items assigned during review sessions will appear here.",
+                    icon="check-square",
+                )
 
             if repo_rev and repo_rev.mentor_feedback:
+                render_section_header("Recorded Mentor Feedback", icon="file-text")
                 with st.container(border=True):
-                    st.markdown("**Recorded Mentor Feedback**")
                     st.write(repo_rev.mentor_feedback)
 
     # ------------------------------------------------------------------
@@ -184,9 +248,10 @@ def render_reviews_page(
     # ------------------------------------------------------------------
     with tab_evaluate:
         if not user.can_write_feedback(selected_repo):
-            st.info(
-                f"Signed in as `{user.username}` (`role = \"{user.role.value}\"`). "
-                "Team members have read-only access to review records."
+            render_alert_banner(
+                "info",
+                "Read-Only Access",
+                f"Signed in as {user.username} (role = {user.role.value}). Team members have read-only access to mentor evaluations.",
             )
         else:
             if saved_draft:
@@ -324,13 +389,13 @@ def render_reviews_page(
     # Tab 4: Consecutive Review Comparison & Cohort Matrix
     # ------------------------------------------------------------------
     with tab_matrix:
-        st.markdown(f"#### Consecutive Review Comparison for {ev.display_team_name}")
+        render_section_header(f"Consecutive Review Progression — {ev.display_team_name}", icon="calendar")
         comp_rows = []
         for r_num in review_numbers:
             r_obj = ev.reviews.get(r_num)
             if r_obj:
-                open_ais = sum(1 for ai in r_obj.action_items if ai.status != "Completed")
-                done_ais = sum(1 for ai in r_obj.action_items if ai.status == "Completed")
+                open_r_ais = sum(1 for ai in r_obj.action_items if ai.status != "Completed")
+                done_r_ais = sum(1 for ai in r_obj.action_items if ai.status == "Completed")
                 awarded = sum(c.awarded_score for c in r_obj.criteria_scores if c.awarded_score is not None)
                 max_pts = sum(c.max_score for c in r_obj.criteria_scores if c.awarded_score is not None)
                 comp_rows.append(
@@ -341,7 +406,7 @@ def render_reviews_page(
                         "Status": r_obj.submission_status,
                         "Deliverables Submitted": f"{sum(1 for d in r_obj.deliverables if d.submitted)}/{len(r_obj.deliverables)}",
                         "Score": f"{awarded:.1f} / {max_pts:.1f}" if max_pts > 0 else "Not Scored",
-                        "Action Items (Resolved/Total)": f"{done_ais}/{open_ais + done_ais}",
+                        "Action Items (Resolved/Total)": f"{done_r_ais}/{open_r_ais + done_r_ais}",
                         "Mentor Feedback": "✓ Recorded" if r_obj.mentor_feedback else "None",
                     }
                 )
@@ -361,7 +426,7 @@ def render_reviews_page(
         st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
 
         if len(authorized_repos) > 1:
-            st.markdown("#### Cohort-Wide Review Progression Matrix (Reviews 1–4)")
+            render_section_header("Cohort-Wide Review Progression Matrix (Reviews 1–4)", icon="layout-grid")
             matrix_rows: List[Dict[str, Any]] = []
             for r in authorized_repos:
                 ev_item = evaluations[r]
@@ -553,15 +618,15 @@ def _render_review_json_editor(
 ) -> None:
     """Render owner-only interactive forms for `reviews/review-N.json`."""
     if not user.can_edit_repo_metadata(selected_repo):
-        st.info(
-            f"Signed in as `{user.username}` (`role = \"{user.role.value}\"`). "
-            "You have **read-only** access. Only Team Leads (`role = \"owner\"` in Secrets) "
-            f"can edit and commit `reviews/review-{selected_rev_num}.json`."
+        render_alert_banner(
+            "info",
+            "Read-Only Access",
+            f"Signed in as {user.username} (role = {user.role.value}). Only Team Leads (role = owner in Secrets) can edit and commit reviews/review-{selected_rev_num}.json.",
         )
         return
 
     if not github_client.auth.is_configured:
-        st.warning("Configure a GitHub token (`[github].token`) in Secrets to commit changes to GitHub.")
+        render_alert_banner("medium", "GitHub Token Required", "Configure a GitHub token ([github].token) in Secrets to commit changes.")
         return
 
     st.caption(
@@ -627,23 +692,23 @@ def _render_review_json_editor(
             ev_pres = e1.text_input(
                 "Presentation Path / URL",
                 value=ev_links.get("presentation", ""),
-                placeholder="deliverables/review1_slides.pdf",
+                placeholder="presentations/review_1_deck.pdf",
             )
             ev_rep = e2.text_input(
                 "Report Path / URL",
                 value=ev_links.get("report", ""),
-                placeholder="documentation/architecture_spec.md",
+                placeholder="Litrature-survey/survey_report.pdf",
             )
             e3, e4 = st.columns(2)
             ev_proto = e3.text_input(
                 "Prototype Path / URL",
                 value=ev_links.get("prototype", ""),
-                placeholder="deliverables/prototype_v1/",
+                placeholder="src/",
             )
             ev_res = e4.text_input(
                 "Research / Dataset Path / URL",
                 value=ev_links.get("research", ""),
-                placeholder="research/literature_review.md",
+                placeholder="Litrature-survey/literature_review.md",
             )
 
             if st.form_submit_button(f"Save Review {selected_rev_num} Metadata & Evidence Links"):
@@ -704,7 +769,7 @@ def _render_review_json_editor(
             d_path = c3.text_input(
                 "Repository File Path or URL",
                 value=sel_d.get("artifact_path") or "" if sel_d else "",
-                placeholder="e.g., research/literature_survey.md",
+                placeholder="e.g., Litrature-survey/literature_review.md",
             )
             d_notes = st.text_input("Notes / Comments", value=sel_d.get("notes") or "" if sel_d else "")
 
@@ -831,7 +896,7 @@ def _render_review_json_editor(
             a_ev = c5.text_input(
                 "Resolution Evidence (Path or Notes)",
                 value=sel_ai.get("resolution_evidence") or "" if sel_ai else "",
-                placeholder="e.g., documentation/updated_schema.md",
+                placeholder="e.g., presentations/updated_architecture.pdf",
             )
 
             if st.form_submit_button(f"Save Action Item to `reviews/review-{selected_rev_num}.json`"):

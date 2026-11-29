@@ -1,20 +1,20 @@
 """
-Universal PBL Dashboard entry point (`app.py`).
+Universal PBL Cohort-X Dashboard Entry Point (`app.py`).
 
-Dynamically adapts to:
-1. Single-Team Dashboard (e.g., `repositories = ["pbl-team-13"]` or `["pbl-team-16"]`)
-2. Cohort-Wide Mentor Dashboard (e.g., `repositories = ["pbl-team-13", ... "pbl-team-18"]`)
+Dynamically adapts via `.streamlit/secrets.toml` to:
+- Mode A: Individual Team Dashboard (`repositories = ["pbl-team-XX"]`)
+- Mode B: Cohort-Wide Mentor Dashboard (`repositories = ["pbl-team-13", ... "pbl-team-18"]`)
 
-Derives all titles, headers, and navigation options dynamically from the configured
-repositories in `.streamlit/secrets.toml` with zero code modifications needed when deploying
-multiple instances from the same repository.
+Features an enterprise dark navy (`#17243A`) grouped sidebar navigation panel,
+role-based access control (`owner`, `mentor`, `student`), and zero hardcoded team values.
 """
 
 from __future__ import annotations
 
+import html
 import inspect
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import streamlit as st
 
@@ -23,6 +23,7 @@ from src.config import DashboardConfig, format_repo_display_name, to_plain_dict
 from src.github_client import GitHubAuthProvider, GitHubCohortClient
 from src.security import AccessControlManager, AuthenticatedUser
 from src.storage import MentorLocalStore
+from src.ui_components import lucide_icon
 from src.ui_theme import apply_clean_theme, render_role_pill
 from src.views.overview import render_overview_page
 from src.views.repo_explorer import render_repo_explorer_page
@@ -34,28 +35,72 @@ from src.views.team_workspace import render_team_workspace_page
 from src.views.timeline import render_timeline_page
 
 
-def _get_navigation_pages(is_single_team: bool) -> List[str]:
-    """Return navigation options based on whether this is a single team or cohort app."""
+def _get_grouped_navigation(is_single_team: bool) -> List[Tuple[str, List[Tuple[str, str]]]]:
+    """
+    Return grouped enterprise navigation sections:
+    `[(GroupLabel, [(internal_page_key, display_label), ...]), ...]`
+    """
     if is_single_team:
         return [
-            "Team Workspace & Profile",
-            "Tasks, Progress & Live GitHub Sync",
-            "Repository Explorer",
-            "Reviews & Mentor Feedback",
-            "Timeline & Milestones",
-            "Research & Competitions",
-            "Overview & Alerts",
-            "Settings & Diagnostics",
+            (
+                "WORKSPACE",
+                [
+                    ("Team Workspace & Profile", "Team Workspace"),
+                    ("Tasks, Progress & Live GitHub Sync", "Tasks & Progress"),
+                    ("Overview & Alerts", "Overview & Alerts"),
+                ],
+            ),
+            (
+                "PROJECT MANAGEMENT",
+                [
+                    ("Timeline & Milestones", "Timeline & Milestones"),
+                    ("Reviews & Mentor Feedback", "Reviews & Feedback"),
+                ],
+            ),
+            (
+                "RESOURCES",
+                [
+                    ("Repository Explorer", "Repository Explorer"),
+                    ("Research & Competitions", "Research & Competitions"),
+                ],
+            ),
+            (
+                "SYSTEM",
+                [
+                    ("Settings & Diagnostics", "Settings & Diagnostics"),
+                ],
+            ),
         ]
+
     return [
-        "Overview & Cohort Comparison",
-        "Individual Team Workspace",
-        "Repository Explorer",
-        "Progress & Tasks",
-        "Reviews & Feedback",
-        "Timeline & Milestones",
-        "Research & Competitions",
-        "Settings & Diagnostics",
+        (
+            "WORKSPACE",
+            [
+                ("Overview & Cohort Comparison", "Cohort Overview"),
+                ("Individual Team Workspace", "Team Workspace"),
+                ("Progress & Tasks", "Tasks & Progress"),
+            ],
+        ),
+        (
+            "PROJECT MANAGEMENT",
+            [
+                ("Timeline & Milestones", "Timeline & Milestones"),
+                ("Reviews & Feedback", "Reviews & Feedback"),
+            ],
+        ),
+        (
+            "RESOURCES",
+            [
+                ("Repository Explorer", "Repository Explorer"),
+                ("Research & Competitions", "Research & Competitions"),
+            ],
+        ),
+        (
+            "SYSTEM",
+            [
+                ("Settings & Diagnostics", "Settings & Diagnostics"),
+            ],
+        ),
     ]
 
 
@@ -135,15 +180,28 @@ def _render_login_screen(
     local_store: MentorLocalStore,
     config: DashboardConfig,
     dashboard_title: str,
+    is_single_team: bool,
 ) -> None:
     st.write("")
-    col_left, col_center, col_right = st.columns([1, 1.35, 1])
+    st.write("")
+    col_left, col_center, col_right = st.columns([1, 1.25, 1])
     with col_center:
         with st.container(border=True):
-            st.markdown(f"### 🧭 {dashboard_title}")
+            mode_label = "Team Project Workspace" if is_single_team else "Cohort Mentor Portal"
+            st.markdown(
+                f"<div style='display:flex;align-items:center;gap:0.75rem;margin-bottom:0.5rem;'>"
+                f"  <div class='pbl-brand-mark'>{lucide_icon('layers', size=18, color='#FFFFFF')}</div>"
+                f"  <div>"
+                f"    <div style='font-size:0.72rem;font-weight:600;color:#4F46E5;text-transform:uppercase;letter-spacing:0.06em;'>"
+                f"      PBL Cohort-X · {mode_label}</div>"
+                f"    <div style='font-size:1.2rem;font-weight:700;color:#172033;letter-spacing:-0.02em;'>"
+                f"      {html.escape(dashboard_title)}</div>"
+                f"  </div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
             st.caption(
-                f"Organization: `{config.github_org}` · "
-                f"Scope: `{', '.join(config.team_repos)}`"
+                f"Organization: `{config.github_org}` · Scope: `{', '.join(config.team_repos)}`"
             )
             st.divider()
 
@@ -229,14 +287,14 @@ def main() -> None:
     dashboard_title = (
         f"{format_repo_display_name(config.team_repos[0])} Dashboard"
         if is_single_team
-        else "PBL Cohort-X Mentor Dashboard"
+        else "PBL Cohort-X Mentor"
     )
-    nav_pages = _get_navigation_pages(is_single_team)
+    grouped_nav = _get_grouped_navigation(is_single_team)
+    nav_pages = [page_key for _, items in grouped_nav for page_key, _ in items]
     st.session_state["_nav_options"] = nav_pages
 
     st.set_page_config(
         page_title=dashboard_title,
-        page_icon="🧭",
         layout="wide",
         initial_sidebar_state="expanded",
     )
@@ -244,49 +302,83 @@ def main() -> None:
 
     user: AuthenticatedUser | None = st.session_state.get("authenticated_user")
     if user is None:
-        _render_login_screen(access_manager, local_store, config, dashboard_title)
+        _render_login_screen(access_manager, local_store, config, dashboard_title, is_single_team)
         return
 
+    if "active_page" not in st.session_state or st.session_state["active_page"] not in nav_pages:
+        st.session_state["active_page"] = nav_pages[0]
+
+    # ------------------------------------------------------------------
+    # Enterprise Dark Navy Sidebar Navigation
+    # ------------------------------------------------------------------
     with st.sidebar:
-        st.markdown(f"### 🧭 {dashboard_title}")
-        st.caption(f"`{config.github_org}/{', '.join(config.team_repos)}`")
+        mode_sub = (
+            f"Team Workspace · {config.team_repos[0]}"
+            if is_single_team
+            else f"Cohort Mentor · {len(config.team_repos)} Teams"
+        )
         st.markdown(
-            f"<div style='margin-top:0.25rem;margin-bottom:0.35rem;'>"
-            f"<div style='font-weight:600;font-size:0.92rem;margin-bottom:0.25rem;'>{user.display_name}</div>"
-            f"{render_role_pill(user.role.value)}</div>",
+            f"<div class='pbl-brand-box'>"
+            f"  <div class='pbl-brand-mark'>{lucide_icon('layers', size=17, color='#FFFFFF')}</div>"
+            f"  <div style='min-width:0;'>"
+            f"    <div class='pbl-brand-title'>{html.escape(dashboard_title)}</div>"
+            f"    <div class='pbl-brand-sub'>{html.escape(mode_sub)}</div>"
+            f"  </div>"
+            f"</div>",
             unsafe_allow_html=True,
         )
         st.divider()
 
-        if "active_page" not in st.session_state or st.session_state["active_page"] not in nav_pages:
-            st.session_state["active_page"] = nav_pages[0]
-
-        st.caption("NAVIGATION")
-        selected_page = st.radio(
-            "Navigation",
-            options=nav_pages,
-            index=nav_pages.index(st.session_state["active_page"]),
-            label_visibility="collapsed",
-        )
-        if selected_page != st.session_state["active_page"]:
-            st.session_state["active_page"] = selected_page
-            st.rerun()
+        active_page = st.session_state["active_page"]
+        for group_label, items in grouped_nav:
+            st.markdown(f"<div class='pbl-nav-group-label'>{group_label}</div>", unsafe_allow_html=True)
+            for page_key, display_label in items:
+                is_active = active_page == page_key
+                if st.button(
+                    display_label,
+                    key=f"nav_btn_{page_key}",
+                    type="primary" if is_active else "secondary",
+                    use_container_width=True,
+                ):
+                    if not is_active:
+                        st.session_state["active_page"] = page_key
+                        st.rerun()
 
         st.divider()
+
+        # Sidebar Footer: User identity, role badge, GitHub status & actions
+        st.markdown(
+            f"<div style='padding:0.2rem 0.25rem 0.5rem 0.25rem;'>"
+            f"  <div style='font-size:0.86rem;font-weight:600;color:#FFFFFF;margin-bottom:0.3rem;'>"
+            f"    {html.escape(user.display_name)}</div>"
+            f"  {render_role_pill(user.role.value, dark_surface=True)}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
         if not github_client.auth.is_configured:
-            st.warning("Configure GitHub token in `.streamlit/secrets.toml`.")
+            st.warning("Configure GitHub token in Secrets.")
         else:
             rl = github_client.rate_limit
-            st.caption(
-                f"GitHub Auth: `{github_client.auth.auth_mode}`  \n"
-                f"API Quota: **{rl.remaining:,} / {rl.limit:,}**"
+            quota_pct = int((rl.remaining / rl.limit) * 100) if rl.limit else 100
+            dot_color = "#16A34A" if quota_pct > 25 else ("#D97706" if quota_pct > 10 else "#DC2626")
+            st.markdown(
+                f"<div style='padding:0.45rem 0.6rem;background:rgba(255,255,255,0.05);"
+                f"border:1px solid rgba(255,255,255,0.08);border-radius:8px;margin-bottom:0.65rem;'>"
+                f"  <div style='display:flex;align-items:center;justify-content:space-between;font-size:0.72rem;color:#94A3B8;'>"
+                f"    <span><span style='color:{dot_color};'>●</span> GitHub Connected</span>"
+                f"    <span style='font-variant-numeric:tabular-nums;color:#E2E8F0;font-weight:600;'>{rl.remaining:,}/{rl.limit:,}</span>"
+                f"  </div>"
+                f"  <div style='font-size:0.69rem;color:#64748B;margin-top:2px;'>Auth: {html.escape(github_client.auth.auth_mode)}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
             )
 
         c_ref, c_out = st.columns(2)
-        if c_ref.button("Sync Now", use_container_width=True):
+        if c_ref.button("Sync Now", key="sidebar_sync_btn", use_container_width=True):
             github_client.clear_cache()
             st.rerun()
-        if c_out.button("Sign Out", use_container_width=True):
+        if c_out.button("Sign Out", key="sidebar_logout_btn", use_container_width=True):
             local_store.log_audit_event(
                 username=user.username,
                 role=user.role.value,
@@ -358,6 +450,7 @@ def main() -> None:
             render_overview_page,
             evaluations=evaluations,
             config=config,
+            github_client=github_client,
         )
     elif active_page == "Settings & Diagnostics":
         _safe_invoke_view(

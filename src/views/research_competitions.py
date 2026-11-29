@@ -2,10 +2,10 @@
 Research, Documentation, Datasets & Competitions Tracker (`src/views/research_competitions.py`).
 
 Indexes and compares artifacts across:
-- Research & Literature (`research/`, `literature/`, `papers/`)
-- Technical Documentation (`documentation/`, `docs/`, `architecture/`)
+- Research & Literature (`Litrature-survey/`, `induvidual-research/`, `research/`, `papers/`)
+- Technical Documentation (`documentation/`, `docs/`, `src/`)
 - Datasets & Experiments (`datasets/`, `data/`, `experiments/`)
-- Competitions & Achievements (`competitions/`, `hackathons/`, `awards/`)
+- Competitions & Achievements (`competitions/`, `certificates/`, `awards/`)
 """
 
 from __future__ import annotations
@@ -17,6 +17,12 @@ import streamlit as st
 
 from src.analytics import TeamEvaluationSummary
 from src.security import AccessControlManager, AuthenticatedUser
+from src.ui_components import (
+    render_empty_state,
+    render_kpi_row,
+    render_section_header,
+)
+from src.ui_theme import render_page_header
 
 
 TRACKED_ARTIFACT_CATEGORIES = (
@@ -25,6 +31,7 @@ TRACKED_ARTIFACT_CATEGORIES = (
     "Datasets & Experiments",
     "Competitions & Achievements",
     "Deliverables & Releases",
+    "Meeting Notes & Reports",
 )
 
 
@@ -34,9 +41,13 @@ def render_research_competitions_page(
     access_manager: AccessControlManager,
 ) -> None:
     """Render the Research, Documentation & Competitions artifact tracker."""
-    st.markdown("## Research, Technical Docs & Competitions")
-    st.caption(
-        "Track literature reviews, architecture specifications, experimental datasets, and competition entries across repositories."
+    render_page_header(
+        eyebrow="Engineering Evidence & Resources",
+        title="Research, Technical Docs & Competitions",
+        subtitle=(
+            "Track literature surveys, individual research, architecture specifications, experimental datasets, "
+            "certificates, and competition entries across repositories."
+        ),
     )
 
     authorized_repos = [r for r in evaluations.keys() if user.can_access_repo(r)]
@@ -44,7 +55,6 @@ def render_research_competitions_page(
         st.error("No authorized team repositories available.")
         return
 
-    # Summary counts across authorized teams
     total_research = 0
     total_docs = 0
     total_datasets = 0
@@ -56,11 +66,38 @@ def render_research_competitions_page(
         total_datasets += len(cat_map.get("Datasets & Experiments", []))
         total_comp += len(cat_map.get("Competitions & Achievements", []))
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Research & Literature Files", total_research)
-    m2.metric("Technical Documentation", total_docs)
-    m3.metric("Datasets & Experiments", total_datasets)
-    m4.metric("Competitions & Awards", total_comp)
+    render_kpi_row(
+        [
+            {
+                "label": "Research & Literature",
+                "value": str(total_research),
+                "context": "Surveys & individual studies",
+                "icon": "book-open",
+                "tone": "primary",
+            },
+            {
+                "label": "Technical Docs & Source",
+                "value": str(total_docs),
+                "context": "Architecture specs & src/",
+                "icon": "folder-code",
+                "tone": "info",
+            },
+            {
+                "label": "Datasets & Experiments",
+                "value": str(total_datasets),
+                "context": "Logs, CSVs & benchmarks",
+                "icon": "database",
+                "tone": "success",
+            },
+            {
+                "label": "Competitions & Awards",
+                "value": str(total_comp),
+                "context": "Hackathons & certificates",
+                "icon": "award",
+                "tone": "warning" if total_comp == 0 else "success",
+            },
+        ]
+    )
 
     tab_artifacts, tab_summary = st.tabs(
         [
@@ -70,26 +107,29 @@ def render_research_competitions_page(
     )
 
     with tab_artifacts:
-        f_col1, f_col2, f_col3 = st.columns([1.2, 1.4, 1.4])
-        with f_col1:
-            selected_team = (
-                authorized_repos[0]
-                if len(authorized_repos) == 1
-                else st.selectbox(
-                    "Filter by Team",
-                    options=["All Authorized Teams"] + authorized_repos,
-                    format_func=lambda r: (
-                        r if r == "All Authorized Teams" else f"{r} — {evaluations[r].display_team_name}"
-                    ),
+        with st.container(border=True):
+            f_col1, f_col2, f_col3 = st.columns([1.2, 1.4, 1.4])
+            with f_col1:
+                selected_team = (
+                    authorized_repos[0]
+                    if len(authorized_repos) == 1
+                    else st.selectbox(
+                        "Filter by Team",
+                        options=["All Authorized Teams"] + authorized_repos,
+                        format_func=lambda r: (
+                            r if r == "All Authorized Teams" else f"{r} — {evaluations[r].display_team_name}"
+                        ),
+                    )
                 )
-            )
-        with f_col2:
-            selected_category = st.selectbox(
-                "Filter by Category",
-                options=["All Categories"] + list(TRACKED_ARTIFACT_CATEGORIES),
-            )
-        with f_col3:
-            keyword = st.text_input("Search Filename", value="", placeholder="e.g., survey, architecture, dataset").strip().lower()
+            with f_col2:
+                selected_category = st.selectbox(
+                    "Filter by Category",
+                    options=["All Categories"] + list(TRACKED_ARTIFACT_CATEGORIES),
+                )
+            with f_col3:
+                keyword = st.text_input(
+                    "Search Filename", value="", placeholder="e.g., survey, architecture, dataset"
+                ).strip().lower()
 
         target_repos = authorized_repos if selected_team == "All Authorized Teams" else [selected_team]
         for r in target_repos:
@@ -118,10 +158,12 @@ def render_research_competitions_page(
                         }
                     )
 
+        render_section_header("Indexed Artifacts", icon="book-open", meta=f"{len(artifact_rows)} files")
         if not artifact_rows:
-            st.info(
-                "No matching artifacts found. Upload files into `research/`, `documentation/`, "
-                "`datasets/`, or `competitions/` in your repository."
+            render_empty_state(
+                title="No Matching Artifacts Found",
+                description="Upload files into Litrature-survey/, induvidual-research/, datasets/, competitions/, certificates/, or presentations/ in your GitHub repository.",
+                icon="book-open",
             )
         else:
             st.dataframe(
@@ -134,6 +176,7 @@ def render_research_competitions_page(
             )
 
     with tab_summary:
+        render_section_header("Artifact Volume by Team & Category", icon="layout-grid")
         matrix_rows = []
         for r in authorized_repos:
             ev = evaluations[r]

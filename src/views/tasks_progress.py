@@ -1,7 +1,7 @@
 """
 Tasks, Member Contributions, Milestone Weights & Live GitHub Sync View (`src/views/tasks_progress.py`).
 
-Organized into 4 clean, consistent tabs:
+Organized into 4 enterprise tabs:
 1. `Task Board & Filters`: Searchable, filterable task tracker with evidence verification indicators.
 2. `Member Contributions`: Per-member workload, completion rate, and verified task breakdown.
 3. `Milestone Weights`: Custom local milestone weighting and reported vs. verified comparison.
@@ -22,7 +22,14 @@ from src.config import DashboardConfig
 from src.github_client import GitHubCohortClient
 from src.security import AccessControlManager, AuthenticatedUser
 from src.storage import MentorLocalStore
+from src.ui_components import (
+    render_alert_banner,
+    render_empty_state,
+    render_kpi_row,
+    render_section_header,
+)
 from src.ui_theme import (
+    COLORS,
     format_bool_indicator,
     format_task_status,
     render_page_header,
@@ -40,14 +47,6 @@ def render_tasks_progress_page(
     config: DashboardConfig | None = None,
 ) -> None:
     """Render the Tasks, Member Contributions & Live GitHub Sync page."""
-    render_page_header(
-        title="Tasks, Member Contributions & Progress Sync",
-        subtitle=(
-            "Track itemized task execution, verify repository evidence links, analyze member contributions, "
-            "and commit task or progress updates directly to GitHub."
-        ),
-    )
-
     authorized_repos = [r for r in evaluations.keys() if user.can_access_repo(r)]
     if not authorized_repos:
         st.error("No authorized team repositories available.")
@@ -66,15 +65,51 @@ def render_tasks_progress_page(
     access_manager.authorize_repo_access(user, selected_repo)
     ev = evaluations[selected_repo]
 
+    render_page_header(
+        eyebrow=f"Execution & Verification · {ev.display_team_name}",
+        title="Tasks, Member Contributions & Progress Sync",
+        subtitle=(
+            "Track itemized task execution, verify repository evidence links, analyze member workload, "
+            "and commit task or progress updates directly to GitHub."
+        ),
+    )
+
     if not ev.snapshot.accessible:
-        st.error(f"Repository `{selected_repo}` is unavailable: {ev.snapshot.error_message}")
+        render_alert_banner("high", "Repository Unavailable", ev.snapshot.error_message or "Repository inaccessible.")
         return
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Total Tasks", ev.total_tasks)
-    k2.metric("Completed Tasks", f"{ev.completed_tasks} ({ev.task_completion_pct:.0f}%)")
-    k3.metric("Verified Task Progress", f"{ev.verified_task_completion_pct:.1f}%")
-    k4.metric("Overdue / Blocked", f"{len(ev.overdue_tasks)} overdue · {ev.blocked_tasks} blocked")
+    render_kpi_row(
+        [
+            {
+                "label": "Total Tasks",
+                "value": str(ev.total_tasks),
+                "context": f"{ev.in_progress_tasks} currently in progress",
+                "icon": "check-square",
+                "tone": "primary",
+            },
+            {
+                "label": "Completed Tasks",
+                "value": f"{ev.completed_tasks} ({ev.task_completion_pct:.0f}%)",
+                "context": f"{len(ev.unverified_completed_tasks)} awaiting repo evidence",
+                "icon": "shield-check",
+                "tone": "success" if ev.completed_tasks > 0 else "neutral",
+            },
+            {
+                "label": "Verified Task Progress",
+                "value": f"{ev.verified_task_completion_pct:.1f}%",
+                "context": "Weighted by verified repository links",
+                "icon": "trending-up",
+                "tone": "info",
+            },
+            {
+                "label": "Overdue & Blocked",
+                "value": f"{len(ev.overdue_tasks)} · {ev.blocked_tasks}",
+                "context": f"{len(ev.overdue_tasks)} overdue · {ev.blocked_tasks} blocked",
+                "icon": "alert-triangle",
+                "tone": "error" if (ev.overdue_tasks or ev.blocked_tasks) else "success",
+            },
+        ]
+    )
 
     tab_board, tab_members, tab_weights, tab_edit = st.tabs(
         [
@@ -97,32 +132,34 @@ def render_tasks_progress_page(
             task_issues = [v for v in ev.validation_issues if "tasks.json" in v.file_path]
             if task_issues:
                 for vi in task_issues:
-                    st.warning(f"`{vi.file_path}`: {vi.message}")
+                    render_alert_banner("medium", vi.file_path, vi.message)
             else:
-                st.info(
-                    f"No tasks recorded in `tasks/tasks.json` for `{selected_repo}`. "
-                    "Team Leads (`role = \"owner\"`) can add tasks in the 'Edit Tasks, Progress & Milestones' tab."
+                render_empty_state(
+                    title="No Tasks Recorded",
+                    description=f"No tasks found in tasks/tasks.json for {selected_repo}. Team Leads (role = owner) can add tasks in 'Edit Tasks, Progress & Milestones'.",
+                    icon="check-square",
                 )
         else:
-            f1, f2, f3 = st.columns(3)
-            assignees = sorted({t.assigned_to for t in ev.tasks if t.assigned_to})
-            with f1:
-                status_filter = st.multiselect(
-                    "Filter by Status",
-                    options=list(VALID_TASK_STATUSES),
-                    default=[],
-                    placeholder="All Statuses",
-                )
-            with f2:
-                assignee_filter = st.selectbox(
-                    "Filter by Assignee",
-                    options=["All Assignees"] + assignees,
-                )
-            with f3:
-                prio_filter = st.selectbox(
-                    "Filter by Priority",
-                    options=["All Priorities"] + list(VALID_TASK_PRIORITIES),
-                )
+            with st.container(border=True):
+                f1, f2, f3 = st.columns(3)
+                assignees = sorted({t.assigned_to for t in ev.tasks if t.assigned_to})
+                with f1:
+                    status_filter = st.multiselect(
+                        "Filter by Status",
+                        options=list(VALID_TASK_STATUSES),
+                        default=[],
+                        placeholder="All Statuses",
+                    )
+                with f2:
+                    assignee_filter = st.selectbox(
+                        "Filter by Assignee",
+                        options=["All Assignees"] + assignees,
+                    )
+                with f3:
+                    prio_filter = st.selectbox(
+                        "Filter by Priority",
+                        options=["All Priorities"] + list(VALID_TASK_PRIORITIES),
+                    )
 
             overdue_ids = {t.task_id for t in ev.overdue_tasks}
             filtered_rows = []
@@ -157,15 +194,28 @@ def render_tasks_progress_page(
                     }
                 )
 
-            st.dataframe(pd.DataFrame(filtered_rows), use_container_width=True, hide_index=True)
+            render_section_header("Task Directory", icon="check-square", meta=f"{len(filtered_rows)} matching tasks")
+            if filtered_rows:
+                st.dataframe(pd.DataFrame(filtered_rows), use_container_width=True, hide_index=True)
+            else:
+                render_empty_state(
+                    title="No Matching Tasks",
+                    description="Adjust the status, assignee, or priority filters above to view tasks.",
+                    icon="check-square",
+                )
 
     # ------------------------------------------------------------------
     # Tab 2: Member Contributions
     # ------------------------------------------------------------------
     with tab_members:
         if not ev.member_stats:
-            st.info("No member task statistics available yet.")
+            render_empty_state(
+                title="No Member Contribution Data",
+                description="Assign tasks to team members in tasks/tasks.json to populate per-member analytics.",
+                icon="users",
+            )
         else:
+            render_section_header("Member Workload & Completion Summary", icon="users", meta=f"{len(ev.member_stats)} contributors")
             mem_rows = [
                 {
                     "Member": ms.member_name,
@@ -192,25 +242,26 @@ def render_tasks_progress_page(
                 },
             )
 
-            fig = px.bar(
-                m_df,
-                x="Member",
-                y=["Completed", "In Progress", "Blocked"],
-                barmode="group",
-                title="Task Execution Breakdown by Team Member",
-                color_discrete_map={
-                    "Completed": "#16A34A",
-                    "In Progress": "#2563EB",
-                    "Blocked": "#DC2626",
-                },
-            )
-            st.plotly_chart(style_plotly_figure(fig, height=320), use_container_width=True)
+            with st.container(border=True):
+                render_section_header("Task Execution Breakdown by Member", icon="trending-up")
+                fig = px.bar(
+                    m_df,
+                    x="Member",
+                    y=["Completed", "In Progress", "Blocked"],
+                    barmode="group",
+                    color_discrete_map={
+                        "Completed": COLORS["success"],
+                        "In Progress": COLORS["accent_primary"],
+                        "Blocked": COLORS["error"],
+                    },
+                )
+                st.plotly_chart(style_plotly_figure(fig, height=320), use_container_width=True)
 
     # ------------------------------------------------------------------
     # Tab 3: Milestone Weights & Progress Discrepancy
     # ------------------------------------------------------------------
     with tab_weights:
-        st.markdown("#### Milestone Progress & Custom Weighting")
+        render_section_header("Milestone Progress & Evaluation Weights", icon="calendar")
         if ev.progress and ev.progress.milestones:
             saved_weights = local_store.get_setting(f"milestone_weights::{selected_repo}", default={}) or {}
             ms_rows = [
@@ -255,7 +306,11 @@ def render_tasks_progress_page(
                             st.success("Saved custom milestone weights.")
                             st.rerun()
         else:
-            st.info("No milestones defined in `project/progress.json` yet.")
+            render_empty_state(
+                title="No Milestones Defined",
+                description="Add project milestones in 'Edit Tasks, Progress & Milestones' to track weighted completion.",
+                icon="calendar",
+            )
 
     # ------------------------------------------------------------------
     # Tab 4: Owner-Only Live GitHub Editors (Tasks, Progress & Milestones)
@@ -278,15 +333,15 @@ def _render_tasks_and_progress_editors(
     local_store: MentorLocalStore,
 ) -> None:
     if not user.can_edit_repo_metadata(edit_repo):
-        st.info(
-            f"Signed in as `{user.username}` (`role = \"{user.role.value}\"`). "
-            "You have **read-only** access. Only Team Leads (`role = \"owner\"` in Secrets) "
-            "can add or update `tasks/tasks.json` and `project/progress.json`."
+        render_alert_banner(
+            "info",
+            "Read-Only Access",
+            f"Signed in as {user.username} (role = {user.role.value}). Only Team Leads (role = owner in Secrets) can add or update tasks/tasks.json and project/progress.json.",
         )
         return
 
     if github_client is None or not github_client.auth.is_configured:
-        st.warning("Configure a GitHub token (`[github].token`) in Secrets to commit changes to GitHub.")
+        render_alert_banner("medium", "GitHub Token Required", "Configure a GitHub token ([github].token) in Secrets to commit changes.")
         return
 
     st.caption(
@@ -462,7 +517,7 @@ def _render_tasks_json_editor(
         t_ev = st.text_input(
             "Repository Evidence Path or URL",
             value=selected_existing.evidence_link or "" if selected_existing else "",
-            placeholder="e.g., research/literature_review.md or src/sensor_node.py",
+            placeholder="e.g., Litrature-survey/literature_review.md or src/sensor_node.py",
         )
 
         if st.form_submit_button("Commit Tasks to `tasks/tasks.json` on GitHub"):
@@ -564,7 +619,7 @@ def _default_milestones_list(prog) -> List[Dict]:
             "completion_pct": 0.0,
             "due_date": None,
             "completed_date": None,
-            "evidence_path": "research/",
+            "evidence_path": "Litrature-survey/",
         },
         {
             "milestone_id": "M2",
@@ -574,7 +629,7 @@ def _default_milestones_list(prog) -> List[Dict]:
             "completion_pct": 0.0,
             "due_date": None,
             "completed_date": None,
-            "evidence_path": "documentation/",
+            "evidence_path": "presentations/",
         },
         {
             "milestone_id": "M3",
@@ -584,7 +639,7 @@ def _default_milestones_list(prog) -> List[Dict]:
             "completion_pct": 0.0,
             "due_date": None,
             "completed_date": None,
-            "evidence_path": "datasets/",
+            "evidence_path": "src/",
         },
         {
             "milestone_id": "M4",
@@ -594,7 +649,7 @@ def _default_milestones_list(prog) -> List[Dict]:
             "completion_pct": 0.0,
             "due_date": None,
             "completed_date": None,
-            "evidence_path": "deliverables/",
+            "evidence_path": "presentations/",
         },
     ]
 
@@ -696,7 +751,11 @@ def _render_milestones_json_editor(
     if sel_m:
         default_mid = sel_m["milestone_id"]
     else:
-        m_nums = [int("".join(c for c in m["milestone_id"] if c.isdigit())) for m in current_ms if any(c.isdigit() for c in m["milestone_id"])]
+        m_nums = [
+            int("".join(c for c in m["milestone_id"] if c.isdigit()))
+            for m in current_ms
+            if any(c.isdigit() for c in m["milestone_id"])
+        ]
         default_mid = f"M{(max(m_nums) + 1) if m_nums else 1}"
 
     with st.form(f"milestone_json_form_{edit_repo}_{pick_m}"):
@@ -731,7 +790,7 @@ def _render_milestones_json_editor(
         m_due = c6.text_input("Due Date (YYYY-MM-DD)", value=sel_m.get("due_date") or "" if sel_m else "")
         m_ev = c7.text_input(
             "Evidence Path",
-            value=sel_m.get("evidence_path") or "" if sel_m else "deliverables/",
+            value=sel_m.get("evidence_path") or "" if sel_m else "presentations/",
         )
 
         if st.form_submit_button(f"Save Milestone to `project/progress.json` in `{edit_repo}`"):

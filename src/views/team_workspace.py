@@ -1,7 +1,7 @@
 """
 Individual Team Workspace View (`src/views/team_workspace.py`).
 
-Organized into 6 clean, consistent tabs:
+Organized into 6 structured enterprise tabs:
 1. `Project Brief & Team Roster`
 2. `Progress Updates & Commits`
 3. `Project Files by Category`
@@ -24,6 +24,12 @@ from src.config import CONVENTION_FILES, format_repo_display_name
 from src.github_client import GitHubCohortClient
 from src.security import AccessControlManager, AuthenticatedUser, sanitize_markdown_for_display
 from src.storage import MentorLocalStore
+from src.ui_components import (
+    render_alert_banner,
+    render_empty_state,
+    render_kpi_row,
+    render_section_header,
+)
 from src.ui_theme import (
     format_bool_indicator,
     format_task_status,
@@ -39,7 +45,7 @@ def render_team_workspace_page(
     github_client: GitHubCohortClient | None = None,
     local_store: MentorLocalStore | None = None,
 ) -> None:
-    """Render the workspace for a selected team."""
+    """Render the dedicated enterprise workspace for a selected team."""
     authorized_repos = [r for r in evaluations.keys() if user.can_access_repo(r)]
     if not authorized_repos:
         st.error("You are not authorized to access any team repositories.")
@@ -50,10 +56,10 @@ def render_team_workspace_page(
         default_repo = authorized_repos[0]
 
     if len(authorized_repos) > 1:
-        top_col1, _ = st.columns([2.5, 1])
+        top_col1, _ = st.columns([2.2, 1.8])
         with top_col1:
             selected_repo = st.selectbox(
-                "Select Team Workspace",
+                "Active Team Workspace",
                 options=authorized_repos,
                 index=authorized_repos.index(default_repo),
                 format_func=lambda r: f"{r} — {evaluations[r].display_team_name}",
@@ -77,6 +83,7 @@ def render_team_workspace_page(
         else f"{ev.display_team_name} Project"
     )
     render_page_header(
+        eyebrow=f"Team Workspace · {selected_repo}",
         title=ev.display_team_name,
         subtitle=(
             f"Repository: [`{ev.snapshot.org}/{selected_repo}`]({ev.snapshot.html_url}) · "
@@ -86,20 +93,53 @@ def render_team_workspace_page(
     )
 
     if not ev.snapshot.accessible:
-        st.error(f"Repository `{selected_repo}` is unavailable: {ev.snapshot.error_message}")
+        render_alert_banner(
+            "high",
+            "Repository Unavailable",
+            ev.snapshot.error_message or f"Unable to connect to `{selected_repo}`.",
+        )
         return
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric(
-        "Verified Progress",
-        f"{ev.verified_progress_pct:.1f}%",
-        delta=f"{ev.verified_progress_pct - ev.reported_progress_pct:+.1f}% vs reported",
-    )
-    k2.metric("Reported Progress", f"{ev.reported_progress_pct:.1f}%")
-    k3.metric("Tasks Completed", f"{ev.completed_tasks} / {ev.total_tasks}")
-    k4.metric(
-        "Last Commit",
-        f"{ev.days_since_last_commit}d ago" if ev.days_since_last_commit is not None else "N/A",
+    delta_pct = ev.verified_progress_pct - ev.reported_progress_pct
+    render_kpi_row(
+        [
+            {
+                "label": "Verified Progress",
+                "value": f"{ev.verified_progress_pct:.1f}%",
+                "context": f"{delta_pct:+.1f}% vs. self-reported",
+                "icon": "shield-check",
+                "tone": "success" if ev.verified_progress_pct >= 70 else "primary",
+            },
+            {
+                "label": "Reported Progress",
+                "value": f"{ev.reported_progress_pct:.1f}%",
+                "context": ev.progress.current_phase if ev.progress else "Phase not reported",
+                "icon": "trending-up",
+                "tone": "info",
+            },
+            {
+                "label": "Tasks Completed",
+                "value": f"{ev.completed_tasks} / {ev.total_tasks}",
+                "context": f"{len(ev.overdue_tasks)} overdue · {ev.blocked_tasks} blocked",
+                "icon": "check-square",
+                "tone": "warning" if (ev.overdue_tasks or ev.blocked_tasks) else "success",
+            },
+            {
+                "label": "Last Commit",
+                "value": (
+                    f"{ev.days_since_last_commit}d ago"
+                    if ev.days_since_last_commit is not None
+                    else "N/A"
+                ),
+                "context": f"{len(ev.snapshot.recent_commits)} recent commits indexed",
+                "icon": "git-branch",
+                "tone": (
+                    "error"
+                    if (ev.days_since_last_commit or 0) > 14
+                    else "neutral"
+                ),
+            },
+        ]
     )
 
     tab_brief, tab_updates, tab_files, tab_readme, tab_health, tab_edit = st.tabs(
@@ -120,7 +160,7 @@ def render_team_workspace_page(
         b_col1, b_col2 = st.columns([1.35, 1])
         with b_col1:
             with st.container(border=True):
-                st.markdown("#### Project Scope & Problem Statement")
+                render_section_header("Project Scope & Problem Statement", icon="file-text")
                 if ev.metadata:
                     st.markdown(f"**Project Title:** {ev.metadata.project_title}")
                     st.markdown(f"**Domain:** {ev.metadata.domain}")
@@ -151,14 +191,15 @@ def render_team_workspace_page(
                     if ev.metadata.tags:
                         st.caption("Tags: " + ", ".join(f"`{t}`" for t in ev.metadata.tags))
                 else:
-                    st.info(
-                        "`project/metadata.json` is not configured yet. Team Leads (`role = \"owner\"`) "
-                        "can fill it out in the 'Edit Project & Team Info' tab."
+                    render_empty_state(
+                        title="Project Metadata Not Configured",
+                        description="Team Leads (role = owner) can complete project/metadata.json in the 'Edit Project & Team Info' tab.",
+                        icon="file-text",
                     )
 
         with b_col2:
             with st.container(border=True):
-                st.markdown(f"#### Team Roster ({len(ev.members)} Members)")
+                render_section_header("Team Roster", icon="users", meta=f"{len(ev.members)} members")
                 if ev.members:
                     roster_rows = [
                         {
@@ -172,11 +213,17 @@ def render_team_workspace_page(
                     ]
                     st.dataframe(pd.DataFrame(roster_rows), use_container_width=True, hide_index=True)
                 else:
-                    st.info(
-                        "No team members recorded yet. Use the 'Edit Project & Team Info' tab to add your team roster."
+                    render_empty_state(
+                        title="No Team Members Listed",
+                        description="Use 'Edit Project & Team Info' to add team members to team/members.json.",
+                        icon="users",
                     )
 
-        st.markdown("#### Individual Responsibilities Matrix")
+        render_section_header(
+            "Individual Responsibilities Matrix",
+            icon="clipboard-check",
+            meta=f"{len(ev.responsibilities)} records",
+        )
         if ev.responsibilities:
             resp_rows = [
                 {
@@ -194,11 +241,12 @@ def render_team_workspace_page(
             resp_issues = [v for v in ev.validation_issues if "responsibilities.json" in v.file_path]
             if resp_issues:
                 for vi in resp_issues:
-                    st.warning(f"`{vi.file_path}`: {vi.message}")
+                    render_alert_banner("medium", vi.file_path, vi.message)
             else:
-                st.info(
-                    "No responsibility records configured in `team/responsibilities.json` yet. "
-                    "If you just updated the file on GitHub, click **Sync Now** in the sidebar to refresh the cache."
+                render_empty_state(
+                    title="No Responsibility Records Found",
+                    description="Configure team/responsibilities.json in the 'Edit Project & Team Info' tab, or click Sync Now if recently updated.",
+                    icon="clipboard-check",
                 )
 
     # ------------------------------------------------------------------
@@ -207,7 +255,7 @@ def render_team_workspace_page(
     with tab_updates:
         u_col1, u_col2 = st.columns([1.25, 1])
         with u_col1:
-            st.markdown("#### Latest Progress Report (`project/progress.json`)")
+            render_section_header("Latest Progress Report", icon="trending-up", meta="project/progress.json")
             if ev.progress:
                 with st.container(border=True):
                     st.caption(
@@ -240,7 +288,7 @@ def render_team_workspace_page(
                             st.caption("None listed.")
 
                 if ev.progress.milestones:
-                    st.markdown("#### Milestone Breakdown")
+                    render_section_header("Milestone Breakdown", icon="calendar", meta=f"{len(ev.progress.milestones)} milestones")
                     ms_rows = [
                         {
                             "ID": m.milestone_id,
@@ -264,10 +312,14 @@ def render_team_workspace_page(
                         },
                     )
             else:
-                st.info("`project/progress.json` has not been submitted yet.")
+                render_empty_state(
+                    title="No Progress Report Yet",
+                    description="Submit your weekly progress summary from Tasks & Progress -> Edit Tasks, Progress & Milestones.",
+                    icon="trending-up",
+                )
 
         with u_col2:
-            st.markdown("#### Recent GitHub Commits")
+            render_section_header("Recent GitHub Commits", icon="git-branch", meta=f"Branch: {ev.snapshot.default_branch}")
             if ev.snapshot.recent_commits:
                 commit_rows = [
                     {
@@ -280,14 +332,23 @@ def render_team_workspace_page(
                 ]
                 st.dataframe(pd.DataFrame(commit_rows), use_container_width=True, hide_index=True)
             else:
-                st.info("No commits found on the default branch.")
+                render_empty_state(
+                    title="No Commits Indexed",
+                    description="No commits were found on the default branch of this repository.",
+                    icon="git-branch",
+                )
 
     # ------------------------------------------------------------------
     # Tab 3: Project Files by Category
     # ------------------------------------------------------------------
     with tab_files:
+        render_section_header("Repository Artifacts by Category", icon="folder-code")
         if not ev.categorized_files:
-            st.info("No files found in the repository tree.")
+            render_empty_state(
+                title="Repository Empty",
+                description="No files were found in the repository tree.",
+                icon="folder-code",
+            )
         else:
             for cat_name, entries in ev.categorized_files.items():
                 with st.expander(f"{cat_name} ({len(entries)} files)", expanded=False):
@@ -317,13 +378,17 @@ def render_team_workspace_page(
             with st.container(border=True):
                 st.markdown(sanitize_markdown_for_display(ev.readme_text))
         else:
-            st.info("`README.md` is missing or empty in this repository.")
+            render_empty_state(
+                title="README.md Missing",
+                description="Add a README.md file at the root of your repository to document your project overview and setup.",
+                icon="book-open",
+            )
 
     # ------------------------------------------------------------------
     # Tab 5: Metadata Health & Convention Checklist
     # ------------------------------------------------------------------
     with tab_health:
-        st.markdown("#### Standard PBL Convention Files")
+        render_section_header("Standard PBL Convention Files", icon="shield-check")
         conv_rows = []
         for key, rel_path in CONVENTION_FILES.items():
             exists = ev.convention_file_presence.get(rel_path, False)
@@ -337,7 +402,7 @@ def render_team_workspace_page(
         st.dataframe(pd.DataFrame(conv_rows), use_container_width=True, hide_index=True)
 
         if ev.validation_issues:
-            st.markdown("#### Validation & Template Diagnostics")
+            render_section_header("Validation & Template Diagnostics", icon="alert-triangle", meta=f"{len(ev.validation_issues)} notices")
             v_rows = [
                 {
                     "File": v.file_path,
@@ -371,15 +436,15 @@ def _render_workspace_json_editors(
     local_store: MentorLocalStore | None,
 ) -> None:
     if not user.can_edit_repo_metadata(selected_repo):
-        st.info(
-            f"Signed in as `{user.username}` (`role = \"{user.role.value}\"`). "
-            "You have **read-only** access. Only Team Leads (`role = \"owner\"` in Secrets) "
-            "can edit and commit `project/metadata.json`, `team/members.json`, and `team/responsibilities.json`."
+        render_alert_banner(
+            "info",
+            "Read-Only Access",
+            f"Signed in as {user.username} (role = {user.role.value}). Only Team Leads (role = owner in Secrets) can edit and commit project/metadata.json, team/members.json, and team/responsibilities.json.",
         )
         return
 
     if github_client is None or not github_client.auth.is_configured:
-        st.warning("Configure a GitHub token (`[github].token`) in Secrets to commit changes to GitHub.")
+        render_alert_banner("medium", "GitHub Token Required", "Configure a GitHub token ([github].token) in Secrets to commit changes.")
         return
 
     st.caption(
@@ -553,7 +618,11 @@ def _render_workspace_json_editors(
         if sel_mem:
             default_mid = sel_mem["member_id"]
         else:
-            mem_nums = [int("".join(c for c in m["member_id"] if c.isdigit())) for m in existing_members if any(c.isdigit() for c in m["member_id"])]
+            mem_nums = [
+                int("".join(c for c in m["member_id"] if c.isdigit()))
+                for m in existing_members
+                if any(c.isdigit() for c in m["member_id"])
+            ]
             default_mid = f"M{(max(mem_nums) + 1) if mem_nums else 1}"
 
         with st.form(f"member_editor_form_{selected_repo}_{m_mode}_{default_mid}"):
@@ -649,7 +718,11 @@ def _render_workspace_json_editors(
         if sel_r:
             default_rid = sel_r["member_id"]
         else:
-            r_nums = [int("".join(c for c in r["member_id"] if c.isdigit())) for r in existing_resps if any(c.isdigit() for c in r["member_id"])]
+            r_nums = [
+                int("".join(c for c in r["member_id"] if c.isdigit()))
+                for r in existing_resps
+                if any(c.isdigit() for c in r["member_id"])
+            ]
             default_rid = f"M{(max(r_nums) + 1) if r_nums else 1}"
 
         with st.form(f"resp_editor_form_{selected_repo}_{pick_r}"):
