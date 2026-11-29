@@ -23,7 +23,7 @@ from src.config import DashboardConfig, format_repo_display_name, to_plain_dict
 from src.github_client import GitHubAuthProvider, GitHubCohortClient
 from src.security import AccessControlManager, AuthenticatedUser
 from src.storage import MentorLocalStore
-from src.ui_theme import apply_clean_theme
+from src.ui_theme import apply_clean_theme, render_role_pill
 from src.views.overview import render_overview_page
 from src.views.repo_explorer import render_repo_explorer_page
 from src.views.research_competitions import render_research_competitions_page
@@ -136,49 +136,53 @@ def _render_login_screen(
     config: DashboardConfig,
     dashboard_title: str,
 ) -> None:
-    st.markdown(f"## {dashboard_title} — Sign In")
-    st.caption(
-        f"Organization: `{config.github_org}` · Configured Repositories: `{', '.join(config.team_repos)}`"
-    )
-
-    if not access_manager.is_auth_configured():
-        app_dir = Path(__file__).resolve().parent
-        st.error(
-            "**Dashboard Authentication Not Configured:** No valid user credentials found in "
-            f"`{app_dir / '.streamlit' / 'secrets.toml'}` (or Streamlit Cloud Secrets)."
-        )
-        if st.button("Reload Secrets"):
-            st.session_state.clear()
-            st.rerun()
-        return
-
-    col_left, col_center, col_right = st.columns([1, 1.4, 1])
+    st.write("")
+    col_left, col_center, col_right = st.columns([1, 1.35, 1])
     with col_center:
-        with st.form("universal_login_form", clear_on_submit=False):
-            st.markdown(f"#### {dashboard_title}")
-            username = st.text_input("Username", placeholder="Enter username")
-            password = st.text_input("Password", type="password")
-            submitted = st.form_submit_button("Sign In", use_container_width=True)
+        with st.container(border=True):
+            st.markdown(f"### 🧭 {dashboard_title}")
+            st.caption(
+                f"Organization: `{config.github_org}` · "
+                f"Scope: `{', '.join(config.team_repos)}`"
+            )
+            st.divider()
 
-            if submitted:
-                user = access_manager.authenticate(username, password)
-                if user is not None:
-                    st.session_state["authenticated_user"] = user
-                    local_store.log_audit_event(
-                        username=user.username,
-                        role=user.role.value,
-                        action="login_success",
-                        details=f"Authenticated as {user.role.value}",
-                    )
+            if not access_manager.is_auth_configured():
+                app_dir = Path(__file__).resolve().parent
+                st.error(
+                    "**Authentication Not Configured:** No valid user credentials found in "
+                    f"`{app_dir / '.streamlit' / 'secrets.toml'}` (or Streamlit Cloud Secrets)."
+                )
+                if st.button("Reload Configuration", use_container_width=True):
+                    st.session_state.clear()
                     st.rerun()
-                else:
-                    local_store.log_audit_event(
-                        username=username or "unknown",
-                        role="unauthenticated",
-                        action="login_failure",
-                        details="Invalid username or password attempt.",
-                    )
-                    st.error("Invalid username or password.")
+                return
+
+            with st.form("universal_login_form", clear_on_submit=False, border=False):
+                username = st.text_input("Username", placeholder="Enter your username")
+                password = st.text_input("Password", type="password", placeholder="Enter your password")
+                st.write("")
+                submitted = st.form_submit_button("Sign In to Dashboard", use_container_width=True)
+
+                if submitted:
+                    user = access_manager.authenticate(username, password)
+                    if user is not None:
+                        st.session_state["authenticated_user"] = user
+                        local_store.log_audit_event(
+                            username=user.username,
+                            role=user.role.value,
+                            action="login_success",
+                            details=f"Authenticated as {user.role.value}",
+                        )
+                        st.rerun()
+                    else:
+                        local_store.log_audit_event(
+                            username=username or "unknown",
+                            role="unauthenticated",
+                            action="login_failure",
+                            details="Invalid username or password attempt.",
+                        )
+                        st.error("Invalid username or password. Please verify your credentials.")
 
 
 def _load_authorized_team_evaluations(
@@ -245,14 +249,19 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown(f"### 🧭 {dashboard_title}")
-        st.caption(f"Repo: `{config.github_org}/{', '.join(config.team_repos)}`")
-        access_badge = "Write Access (Owner)" if user.role.value == "owner" else "Read-Only"
-        st.markdown(f"**{user.display_name}**  \n`{user.role.value}` · {access_badge}")
+        st.caption(f"`{config.github_org}/{', '.join(config.team_repos)}`")
+        st.markdown(
+            f"<div style='margin-top:0.25rem;margin-bottom:0.35rem;'>"
+            f"<div style='font-weight:600;font-size:0.92rem;margin-bottom:0.25rem;'>{user.display_name}</div>"
+            f"{render_role_pill(user.role.value)}</div>",
+            unsafe_allow_html=True,
+        )
         st.divider()
 
         if "active_page" not in st.session_state or st.session_state["active_page"] not in nav_pages:
             st.session_state["active_page"] = nav_pages[0]
 
+        st.caption("NAVIGATION")
         selected_page = st.radio(
             "Navigation",
             options=nav_pages,
